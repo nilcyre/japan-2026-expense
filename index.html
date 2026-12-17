@@ -894,17 +894,38 @@
         .replace(/"/g, '&quot;');
     }
 
-    function renderRecent(items) {
+    const RECENT_CACHE_STORE = 'jp26_recent_cache';
+
+    function saveRecentCache_(items) {
+      try {
+        localStorage.setItem(RECENT_CACHE_STORE, JSON.stringify(items || []));
+      } catch (e) {}
+    }
+
+    function loadRecentCache_() {
+      try {
+        const raw = localStorage.getItem(RECENT_CACHE_STORE);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : null;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function renderRecent(items, opts) {
+      const fromCache = Boolean(opts && opts.fromCache);
+      if (!fromCache) saveRecentCache_(items || []);
       if (!items || !items.length) {
         recentListEl.innerHTML = '<li class="empty-state">尚無記帳資料</li>';
-        recentCountEl.textContent = '0 筆';
+        recentCountEl.textContent = fromCache ? '更新中…' : '0 筆';
         latestRowInfo = null;
         deleteBtn.disabled = true;
         return;
       }
       latestRowInfo = items[0];
       deleteBtn.disabled = false;
-      recentCountEl.textContent = '共 ' + items.length + ' 筆';
+      recentCountEl.textContent = '共 ' + items.length + ' 筆' + (fromCache ? ' · 更新中…' : '');
 
       recentListEl.innerHTML = items.map(it => {
         const metaParts = [];
@@ -941,13 +962,16 @@
       return Boolean(res && !res.ok && res.error && String(res.error).indexOf('驗證失敗') !== -1);
     }
 
-    async function loadRecent() {
+    async function loadRecent(opts) {
+      const hasCache = Boolean(opts && opts.hasCache);
       try {
         const res = await apiGet_(API_URL + '?action=recent&token=' + encodeURIComponent(APP_KEY));
         if (res && res.ok) {
           renderRecent(res.items);
         } else if (isAuthError_(res)) {
           lockApp_('密碼不正確，請重新輸入。');
+        } else if (hasCache) {
+          recentCountEl.textContent = '離線快取';
         } else if (res && res.error) {
           showRecentError('讀取失敗：' + res.error);
         } else if (!res) {
@@ -956,7 +980,11 @@
           showRecentError('讀取失敗');
         }
       } catch (err) {
-        showRecentError('無法連線至試算表' + (err && err.message ? '：' + err.message : ''));
+        if (hasCache) {
+          recentCountEl.textContent = '離線快取';
+        } else {
+          showRecentError('無法連線至試算表' + (err && err.message ? '：' + err.message : ''));
+        }
       }
     }
 
@@ -1058,6 +1086,7 @@
 
     function lockApp_(msg) {
       try { localStorage.removeItem(KEY_STORE); } catch (e) {}
+      try { localStorage.removeItem(RECENT_CACHE_STORE); } catch (e) {}
       APP_KEY = '';
       appWrap.hidden = true;
       unlockWrap.hidden = false;
@@ -1066,7 +1095,7 @@
       setTimeout(() => { try { unlockInput.focus(); } catch (e) {} }, 80);
     }
 
-    function startApp_() {
+    function startApp_(initialItems) {
       unlockWrap.hidden = true;
       appWrap.hidden = false;
       if (!appStarted) {
@@ -1077,7 +1106,17 @@
         syncCurUI();
         syncSplitUI();
       }
-      loadRecent();
+      if (Array.isArray(initialItems)) {
+        renderRecent(initialItems);
+      } else {
+        const cached = loadRecentCache_();
+        if (cached && cached.length) {
+          renderRecent(cached, { fromCache: true });
+          loadRecent({ hasCache: true });
+        } else {
+          loadRecent();
+        }
+      }
       setTimeout(() => { try { amountEl.focus(); } catch (e) {} }, 120);
     }
 
@@ -1096,7 +1135,7 @@
         if (res && res.ok) {
           APP_KEY = k;
           try { localStorage.setItem(KEY_STORE, k); } catch (e) {}
-          startApp_();
+          startApp_(res.items);
         } else if (isAuthError_(res)) {
           unlockError.textContent = '密碼不正確，請重新輸入。';
         } else {
